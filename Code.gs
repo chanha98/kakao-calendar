@@ -25,7 +25,7 @@ function doPost(e) {
       if (!useQuota_(user, cfg)) {
         return json_({ ok: false, summary: '오늘 사용 횟수(' + cfg.dailyLimit + '회)를 모두 썼습니다. 내일 다시 이용해 주세요.' });
       }
-      return json_(handleParse_(String(body.text || ''), cfg, user, parseImages_(body.images)));
+      return json_(handleParse_(String(body.text || ''), cfg, user, parseImages_(body.images), cleanLabel_(body.label)));
     }
     if (body.action === 'apply') return json_(handleApply_(String(body.token || ''), cfg, user));
     return json_({ ok: false, summary: '알 수 없는 action: ' + body.action });
@@ -35,13 +35,54 @@ function doPost(e) {
   }
 }
 
-// 브라우저로 열면 등록 페이지
-function doGet() {
+// 브라우저로 열면 등록 페이지, ?page=app 이면 PC용 사용 페이지
+function doGet(e) {
+  const params = (e && e.parameter) || {};
+  if (params.page === 'app') {
+    const a = HtmlService.createTemplateFromFile('App');
+    a.initialCode = /^[\w-]{1,64}$/.test(params.code || '') ? params.code : '';   // 스크립트에 그대로 넣으므로 문자 제한
+    return a.evaluate()
+      .setTitle('카톡→캘린더')
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  }
   const t = HtmlService.createTemplateFromFile('Register');
   t.ownerEmail = CalendarApp.getDefaultCalendar().getId();  // 기본 캘린더 ID = 관리자 이메일 (추가 권한 불필요)
+  t.appUrl = ScriptApp.getService().getUrl() + '?page=app';
   return t.evaluate()
     .setTitle('카톡→캘린더 등록')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+// ---------------------------------------------------------------- PC 웹 페이지 (App.html → google.script.run)
+
+/** App.html에서 호출: { secret, text, images: [base64...], label } → { ok, summary, token, items, note } */
+function webParse(req) {
+  return webCall_(req, function (cfg, user) {
+    if (!useQuota_(user, cfg)) {
+      return { ok: false, summary: '오늘 사용 횟수(' + cfg.dailyLimit + '회)를 모두 썼습니다. 내일 다시 이용해 주세요.' };
+    }
+    return handleParse_(String(req.text || ''), cfg, user, parseImages_(req.images || []), cleanLabel_(req.label), true);
+  });
+}
+
+/** App.html에서 호출: { secret, token, skip: [제외할 항목 번호(0부터)] } → { ok, summary } */
+function webApply(req) {
+  return webCall_(req, function (cfg, user) {
+    return handleApply_(String(req.token || ''), cfg, user, req.skip || []);
+  });
+}
+
+function webCall_(req, fn) {
+  try {
+    req = req || {};
+    const cfg = getConfig_();
+    const user = resolveUser_(String(req.secret || '').trim(), cfg);
+    if (!user) return { ok: false, authFailed: true, summary: '인증 실패: 개인 코드가 맞지 않거나 사용이 중지되었습니다. 관리자에게 문의해 주세요.' };
+    return fn(cfg, user);
+  } catch (err) {
+    console.error(err);
+    return { ok: false, summary: '오류: ' + (err && err.message ? err.message : err) };
+  }
 }
 
 function getConfig_() {
@@ -72,8 +113,31 @@ function getCalendar_(calendarId) {
 
 // ---------------------------------------------------------------- parse
 
-function handleParse_(text, cfg, user, images) {
+/**
+ * 단축어가 보낸 제목 접두어(예: "M씨어터/ENEMY"). 극장·공연명은 일정표 안에 없는 경우가 많아 사람이 입력.
+ * 비어 있으면 접두어를 붙이지 않음
+ */
+function cleanLabel_(raw) {
+  return String(raw || '').replace(/\s+/g, ' ').trim().replace(/[_\s]+$/, '').slice(0, 30);
+}
+
+/** 제목 앞에 "접두어_" 붙이기. 이미 어떤 접두어("…_")든 붙어 있는 기존 일정 제목은 그 접두어를 유지 */
+function withLabel_(title, label, oldTitle) {
+  title = String(title || '').trim();
+  if (!title) return title;
+  let prefix = label;
+  if (oldTitle) {
+    const m = String(oldTitle).match(/^([^_]{1,30}\/[^_]{0,30})_/);   // 기존 "극장/공연_" 접두어
+    prefix = m ? m[1] : (label && String(oldTitle).indexOf(label + '_') === 0 ? label : '');
+  }
+  if (!prefix || title.indexOf(prefix + '_') === 0) return title;
+  return prefix + '_' + title;
+}
+
+/** forWeb: PC 페이지용 — 미리보기를 줄이지 않고, 항목별 목록(items)을 따로 돌려줌 */
+function handleParse_(text, cfg, user, images, label, forWeb) {
   images = images || [];
+  if (label) cfg = Object.assign({}, cfg, { label: label });
   const extracted = extractMessages_(text, user.stateKey);
   if (!extracted.messages.trim() && !images.length) {
     return { ok: true, summary: extracted.isExport
@@ -83,13 +147,28 @@ function handleParse_(text, cfg, user, images) {
 
   const cal = getCalendar_(user.calendarId);
   const events = listEvents_(cal);
-  const actions = callClaude_(extracted.messages, events, cfg, images);
+  const slim = eventsForPrompt_(events, label);
+  const actions = callClaude_(extracted.messages, slim.list, cfg, images);
+  actions.forEach(function (a) {   // 짧은 id(e1, e2…)를 원래 일정 id로 되돌림
+    if (a.event_id && slim.idMap[a.event_id]) a.event_id = slim.idMap[a.event_id];
+  });
+  const cost = user.isOwner ? costLine_() : '';   // 비용은 관리자에게만 표시
 
   if (!actions.length) {
     // 새 메시지는 확인했으니 다음엔 건너뛰도록 처리 시각만 저장
     if (extracted.latestTs) saveLastTs_(user.stateKey, extracted.latestTs);
-    return { ok: true, summary: '일정·소품 관련 내용이 없습니다.\n\n' + receivedInfo_(text, images) };
+    return { ok: true, summary: '일정·소품 관련 내용이 없습니다.\n\n' + receivedInfo_(text, images) + (cost ? '\n' + cost : '') };
   }
+
+  const byId = {};
+  events.forEach(function (ev) { byId[ev.id] = ev; });
+
+  // 제목 접두어: 새 일정에는 이번 요청의 접두어, 기존 일정 제목을 바꿀 때는 그 일정이 갖고 있던 접두어 유지
+  actions.forEach(function (a) {
+    if (!a.title) return;
+    const old = a.event_id && byId[a.event_id];
+    a.title = withLabel_(a.title, label, old && old.title);
+  });
 
   const token = Utilities.getUuid();
   CacheService.getScriptCache().put(
@@ -98,9 +177,12 @@ function handleParse_(text, cfg, user, images) {
     CACHE_TTL_SEC
   );
 
-  const byId = {};
-  events.forEach(function (ev) { byId[ev.id] = ev; });
-  return { ok: true, token: token, summary: formatSummary_(actions, byId) };
+  const note = (label ? '\n제목 앞: ' + label + '_' : '') + (cost ? '\n' + cost : '');
+  if (forWeb) {
+    return { ok: true, token: token, summary: fullSummary_(actions, byId) + note, note: note.trim(),
+      items: actions.map(function (a, i) { return { type: a.type, text: actionLines_(a, i, byId).join('\n') }; }) };
+  }
+  return { ok: true, token: token, summary: formatSummary_(actions, byId) + note };
 }
 
 /** 결과가 없을 때 서버가 실제로 받은 내용을 알려줌 (단축어가 이미지를 못 보낸 경우 등 원인 파악용) */
@@ -157,14 +239,55 @@ function listEvents_(cal) {
       start: iso_(allDay ? ev.getAllDayStartDate() : ev.getStartTime()),
       end: iso_(allDay ? ev.getAllDayEndDate() : ev.getEndTime()),
       location: ev.getLocation(),
-      description: (ev.getDescription() || '').slice(0, 300),
+      description: ev.getDescription() || '',
     };
   });
 }
 
+const PROMPT_NOTE_CHARS_ = 80;     // Claude에 보내는 기존 일정 메모 길이
+const PROMPT_PROPS_CHARS_ = 300;   // Claude에 보내는 기존 일정 [소품] 구역 길이
+
+/**
+ * Claude에 보낼 기존 일정 목록을 가볍게 만듦 (입력 토큰 절약). 원본 events는 그대로 둠.
+ *  - 긴 구글 id 대신 e1, e2… (idMap으로 되돌림)
+ *  - 이번 요청에 접두어가 있으면, 다른 "극장/공연_" 접두어 일정은 뺌 (어차피 수정·취소 대상이 아님)
+ *  - 설명은 메모 앞부분 + [소품] 구역만, 빈 필드는 생략
+ */
+function eventsForPrompt_(events, label) {
+  const idMap = {};
+  const list = [];
+  events.forEach(function (ev) {
+    if (label) {
+      const m = String(ev.title).replace(/^\[취소\]\s*/, '').match(/^([^_]{1,30}\/[^_]{0,30})_/);
+      if (m && m[1] !== label) return;
+    }
+    const sid = 'e' + (list.length + 1);
+    idMap[sid] = ev.id;
+    const o = { id: sid, title: ev.title, start: ev.start, end: ev.end };
+    if (ev.all_day) o.all_day = true;
+    if (ev.location) o.location = ev.location;
+    const desc = slimDescription_(ev.description);
+    if (desc) o.description = desc;
+    list.push(o);
+  });
+  return { list: list, idMap: idMap };
+}
+
+function slimDescription_(desc) {
+  desc = String(desc || '');
+  const idx = desc.indexOf(PROPS_HEADER_);
+  const body = (idx >= 0 ? desc.slice(0, idx) : desc).trim();
+  const head = body.length > PROMPT_NOTE_CHARS_ ? body.slice(0, PROMPT_NOTE_CHARS_) + '…' : body;
+  const props = idx >= 0 ? desc.slice(idx).trim().slice(0, PROMPT_PROPS_CHARS_) : '';
+  return [head, props].filter(Boolean).join('\n');
+}
+
 // ---------------------------------------------------------------- apply
 
-function handleApply_(token, cfg, user) {
+const APPLY_DETAIL_MAX_ = 4;   // 이 개수까지만 결과를 한 줄씩 자세히
+
+/** skip: PC 페이지에서 체크를 해제한 항목 번호(0부터). 단축어는 넘기지 않음 */
+function handleApply_(token, cfg, user, skip) {
   if (!token) return { ok: true, summary: '반영할 내용이 없습니다. 캘린더는 바뀌지 않았습니다.' };
   const cache = CacheService.getScriptCache();
   const raw = cache.get('pending:' + token);
@@ -173,19 +296,40 @@ function handleApply_(token, cfg, user) {
     return { ok: false, summary: '승인 시간(10분)이 지났거나 이미 반영했습니다. 다시 실행해 주세요.' };
   }
   cache.remove('pending:' + token);
-  const cal = getCalendar_(user.calendarId);
 
-  const lines = pending.actions.map(function (a, i) {
+  const skipped = {};
+  (Array.isArray(skip) ? skip : []).forEach(function (n) { skipped[Number(n)] = true; });
+  const chosen = [];
+  pending.actions.forEach(function (a, i) { if (!skipped[i]) chosen.push({ a: a, no: i + 1 }); });
+  if (pending.latestTs) saveLastTs_(user.stateKey, pending.latestTs);   // 일부를 빼도 이 메시지들은 확인한 것으로 봄
+  if (!chosen.length) return { ok: true, summary: '선택한 항목이 없어 캘린더는 바뀌지 않았습니다.' };
+
+  const cal = getCalendar_(user.calendarId);
+  const done = { create: 0, update: 0, cancel: 0 };
+  const failed = [];
+  const lines = chosen.map(function (c) {
+    const a = c.a;
     try {
-      return (i + 1) + '. ✅ ' + applyAction_(cal, a);
+      const msg = applyAction_(cal, a);
+      done[a.type] = (done[a.type] || 0) + 1;
+      return c.no + '. ✅ ' + msg;
     } catch (err) {
       console.error(err);
-      return (i + 1) + '. ❌ ' + (a.title || a.event_id) + ': ' + err.message;
+      failed.push(String(a.title || a.event_id || '?').slice(0, 14) + ': ' + err.message);
+      return c.no + '. ❌ ' + (a.title || a.event_id) + ': ' + err.message;
     }
   });
 
-  if (pending.latestTs) saveLastTs_(user.stateKey, pending.latestTs);
-  return { ok: true, summary: '캘린더 반영 결과\n' + lines.join('\n') };
+  // 결과 알림창도 스크롤이 안 되므로, 많으면 개수만 (실패한 것은 따로 보여 줌). PC 페이지(skip 배열 있음)는 전부 보여 줌
+  if (lines.length <= APPLY_DETAIL_MAX_ || Array.isArray(skip)) return { ok: true, summary: '캘린더 반영 결과\n' + lines.join('\n') };
+  const out = ['캘린더 반영 완료 ✅',
+    '새 ' + done.create + ' · 변경 ' + done.update + ' · 취소 ' + done.cancel];
+  if (failed.length) {
+    out.push('', '❌ 실패 ' + failed.length + '개');
+    failed.slice(0, 3).forEach(function (f) { out.push(f); });
+    if (failed.length > 3) out.push('…외 ' + (failed.length - 3) + '개');
+  }
+  return { ok: true, summary: out.join('\n') };
 }
 
 // ---------------------------------------------------------------- utils
@@ -217,35 +361,44 @@ function fmtRange_(start, end, allDay) {
   return fmtDate_(s, true) + '~' + (sameDay ? Utilities.formatDate(e, TZ, 'HH:mm') : fmtDate_(e, true));
 }
 
-function formatSummary_(actions, eventsById) {
-  const label = { create: '새 일정', update: '변경', cancel: '취소' };
-  const out = actions.map(function (a, i) {
-    const old = a.event_id && eventsById[a.event_id];
-    const lines = [];
-    let head = (i + 1) + '. [' + (label[a.type] || a.type) + '] ';
-    if (a.type === 'create') {
-      head += (a.title || '(제목 없음)') + ' · ' + fmtRange_(a.start, a.end, a.all_day);
-    } else {
-      head += (old ? old.title : (a.title || a.event_id));
-      if (old) head += ' (' + fmtRange_(old.start, old.end, old.all_day) + ')';
-    }
-    if (a.important) head += '  ❗중요(빨간색)';
-    lines.push(head);
-    if (a.type === 'update') {
-      if (a.title && old && a.title !== old.title) lines.push('   제목 → ' + a.title);
-      if (a.start) lines.push('   시간 → ' + fmtRange_(a.start, a.end, a.all_day));
-      else if (a.end) lines.push('   끝 시간 → ' + fmtDate_(new Date(a.end), true));
-    }
-    if (a.location) lines.push('   장소: ' + a.location);
-    (a.props || []).forEach(function (p) {
-      lines.push('   소품: ' + p.name + ' ' + (p.from ? p.from + '→' : '') + p.to);
-    });
-    if (a.note) lines.push('   메모: ' + a.note.split('\n').join('\n         '));
-    if (a.confidence === 'low') lines.push('   ⚠ 확실하지 않음: "' + (a.source_quote || '') + '"');
-    if (a.type !== 'create' && !old) lines.push('   ⚠ 기존 일정을 찾지 못함');
-    return lines.join('\n');
+const ACTION_LABEL_ = { create: '새 일정', update: '변경', cancel: '취소' };
+
+/** 항목 하나의 미리보기 줄들 (단축어·PC 페이지 공용) */
+function actionLines_(a, i, eventsById) {
+  const old = a.event_id && eventsById[a.event_id];
+  const lines = [];
+  let head = (i + 1) + '. [' + (ACTION_LABEL_[a.type] || a.type) + '] ';
+  if (a.type === 'create') {
+    head += (a.title || '(제목 없음)') + ' · ' + fmtRange_(a.start, a.end, a.all_day);
+  } else {
+    head += (old ? old.title : (a.title || a.event_id));
+    if (old) head += ' (' + fmtRange_(old.start, old.end, old.all_day) + ')';
+  }
+  if (a.important) head += '  ❗중요(빨간색)';
+  lines.push(head);
+  if (a.type === 'update') {
+    if (a.title && old && a.title !== old.title) lines.push('   제목 → ' + a.title);
+    if (a.start) lines.push('   시간 → ' + fmtRange_(a.start, a.end, a.all_day));
+    else if (a.end) lines.push('   끝 시간 → ' + fmtDate_(new Date(a.end), true));
+  }
+  if (a.location) lines.push('   장소: ' + a.location);
+  (a.props || []).forEach(function (p) {
+    lines.push('   소품: ' + p.name + ' ' + (p.from ? p.from + '→' : '') + p.to);
   });
-  const full = '이렇게 반영할까요?\n\n' + out.join('\n');
+  if (a.note) lines.push('   메모: ' + a.note.split('\n').join('\n         '));
+  if (a.confidence === 'low') lines.push('   ⚠ 확실하지 않음: "' + (a.source_quote || '') + '"');
+  if (a.type !== 'create' && !old) lines.push('   ⚠ 기존 일정을 찾지 못함');
+  return lines;
+}
+
+function fullSummary_(actions, eventsById) {
+  return '이렇게 반영할까요?\n\n' + actions.map(function (a, i) {
+    return actionLines_(a, i, eventsById).join('\n');
+  }).join('\n');
+}
+
+function formatSummary_(actions, eventsById) {
+  const full = fullSummary_(actions, eventsById);
   // 단축어 메뉴 창은 설명 글을 스크롤할 수 없어서 길면 반영/취소 버튼이 화면 밖으로 밀려남 → 짧은 목록으로
   const lineCount = full.split('\n').length;
   return full.length <= SUMMARY_MAX_CHARS_ && lineCount <= SUMMARY_MAX_LINES_

@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    :root { --fg:#1f2328; --sub:#59636e; --line:#d8dee4; --bg:#f6f8fa; --acc:#1a73e8; --ok:#1e7e34; --err:#c62828; --warn:#9a6700; }
+    * { box-sizing: border-box; }
+    body { margin:0; padding:20px 16px 48px; font: 15px/1.6 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color:var(--fg); background:#fff; }
+    main { max-width: 760px; margin: 0 auto; }
+    header { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:12px; }
+    h1 { font-size: 22px; margin: 0; }
+    .who { font-size:13px; color:var(--sub); }
+    .who button { all:unset; color:var(--acc); cursor:pointer; margin-left:6px; }
+    .box { border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+    label { display:block; font-weight:600; margin:0 0 4px; }
+    .hint { font-size:13px; color:var(--sub); margin:2px 0 8px; }
+    input, textarea { width:100%; padding:10px 12px; font: inherit; font-size:15px; border:1px solid var(--line); border-radius:8px; }
+    textarea { min-height: 180px; resize: vertical; }
+    #drop { border:2px dashed var(--line); border-radius:10px; padding:14px; text-align:center; color:var(--sub); cursor:pointer; margin-top:10px; }
+    #drop.over { border-color: var(--acc); background:#eef4fe; color:var(--acc); }
+    #files { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+    .file { position:relative; width:96px; height:96px; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--bg); display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--sub); text-align:center; padding:4px; word-break:break-all; }
+    .file img { width:100%; height:100%; object-fit:cover; }
+    .file button { position:absolute; top:2px; right:2px; width:22px; height:22px; border-radius:50%; border:0; background:rgba(0,0,0,.6); color:#fff; cursor:pointer; line-height:22px; padding:0; font-size:13px; }
+    .row { display:flex; gap:8px; margin-top:14px; }
+    button.main { flex:1; padding:12px; font-size:16px; font-weight:600; color:#fff; background:var(--acc); border:0; border-radius:10px; cursor:pointer; }
+    button.ghost { padding:12px 16px; font-size:15px; color:var(--acc); background:#fff; border:1px solid var(--acc); border-radius:10px; cursor:pointer; }
+    button:disabled { opacity:.5; cursor:default; }
+    .msg { margin-top:10px; font-size:14px; white-space:pre-wrap; }
+    .msg.err { color: var(--err); }
+    .item { display:flex; gap:10px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--line); }
+    .item:first-child { border-top:0; }
+    .item input { width:18px; height:18px; margin-top:3px; flex:none; }
+    .item pre { margin:0; font: inherit; white-space:pre-wrap; word-break:break-word; }
+    .item.off pre { color:var(--sub); text-decoration: line-through; }
+    .item.t-cancel pre::first-line { color: var(--err); }
+    .item.t-update pre::first-line { color: var(--warn); }
+    .note { background:var(--bg); border-radius:8px; padding:8px 10px; font-size:13px; color:var(--sub); margin-top:10px; white-space:pre-wrap; }
+    .result { white-space:pre-wrap; }
+    [hidden] { display:none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>카톡 → 캘린더</h1>
+    <div class="who" id="who" hidden>개인 코드 저장됨<button type="button" id="changeCode">변경</button></div>
+  </header>
+
+  <!-- 1. 개인 코드 (처음 한 번) -->
+  <section class="box" id="codeBox" hidden>
+    <label for="code">개인 코드</label>
+    <p class="hint">등록할 때 받은 <b>kc-…</b> 코드를 넣어 주세요. 이 PC의 브라우저에 저장되어 다음부터는 묻지 않습니다.</p>
+    <input id="code" placeholder="kc-xxxxxxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false">
+    <div class="row"><button type="button" class="main" id="saveCode">저장</button></div>
+    <div class="msg err" id="codeMsg"></div>
+  </section>
+
+  <!-- 2. 입력 -->
+  <section class="box" id="inputBox" hidden>
+    <label for="text">카톡 내용</label>
+    <p class="hint">카톡 메시지를 복사해서 붙여넣기(Ctrl+V). 이미지는 카톡에서 <b>우클릭 → 복사</b> 후 여기서 Ctrl+V, PDF·이미지 파일·대화 내보내기(.txt)는 아래로 끌어다 놓기.</p>
+    <textarea id="text" placeholder="여기에 붙여넣기 (Ctrl+V)"></textarea>
+    <div id="drop">📎 이미지·PDF·.txt 파일을 여기로 끌어다 놓거나 클릭해서 선택 (최대 8개)</div>
+    <input type="file" id="picker" multiple accept="image/*,application/pdf,.pdf,.txt,text/plain" hidden>
+    <div id="files"></div>
+
+    <label for="label" style="margin-top:14px">제목 앞에 붙일 말 (선택)</label>
+    <p class="hint">예: M씨어터/ENEMY → 일정 제목이 "M씨어터/ENEMY_리허설" 처럼 들어갑니다.</p>
+    <input id="label" list="labels" maxlength="30" placeholder="극장/공연 (비워 두면 붙이지 않음)">
+    <datalist id="labels"></datalist>
+
+    <div class="row">
+      <button type="button" class="main" id="parse">분석하기</button>
+      <button type="button" class="ghost" id="clear">지우기</button>
+    </div>
+    <div class="msg" id="parseMsg"></div>
+  </section>
+
+  <!-- 3. 미리보기 -->
+  <section class="box" id="previewBox" hidden>
+    <label>이렇게 반영할까요?</label>
+    <p class="hint">빼고 싶은 항목은 체크를 해제하세요. 10분 안에 반영해야 합니다.</p>
+    <div id="items"></div>
+    <div class="note" id="note" hidden></div>
+    <div class="row">
+      <button type="button" class="main" id="apply">체크한 항목 반영</button>
+      <button type="button" class="ghost" id="cancel">취소</button>
+    </div>
+    <div class="msg" id="applyMsg"></div>
+  </section>
+
+  <!-- 4. 결과 -->
+  <section class="box" id="resultBox" hidden>
+    <div class="result" id="result"></div>
+    <div class="row"><button type="button" class="main" id="again">새로 하기</button></div>
+  </section>
+</main>
+
+<script>
+  var INIT_CODE = <?!= JSON.stringify(initialCode) ?>;
+  var MAX_FILES = 8;
+  var MAX_SIDE = 1600;          // 이미지 긴 변 (Claude가 어차피 이 정도로 줄여서 봄)
+  var MAX_PDF_BYTES = 20 * 1024 * 1024;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var store = {
+    get: function (k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+    set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del: function (k) { try { localStorage.removeItem(k); } catch (e) {} }
+  };
+
+  var secret = INIT_CODE || store.get('kc_code');
+  if (INIT_CODE) store.set('kc_code', INIT_CODE);
+  var attachments = [];   // { kind: 'image'|'pdf', data: base64, name, thumb }
+  var token = '';
+
+  function show(id, on) { $(id).hidden = !on; }
+  function showCode() { show('codeBox', true); show('inputBox', false); show('who', false); $('code').value = secret; $('code').focus(); }
+  function showInput() { show('codeBox', false); show('inputBox', true); show('previewBox', false); show('resultBox', false); show('who', true); }
+
+  // ---------------------------------------------------------- 개인 코드
+  $('saveCode').onclick = function () {
+    var v = $('code').value.trim();
+    if (!/^[\w-]{6,64}$/.test(v)) { $('codeMsg').textContent = '코드를 다시 확인해 주세요.'; return; }
+    secret = v; store.set('kc_code', v); $('codeMsg').textContent = '';
+    showInput();
+  };
+  $('code').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('saveCode').click(); });
+  $('changeCode').onclick = showCode;
+
+  // ---------------------------------------------------------- 접두어 기억
+  function loadLabels() {
+    var list = [];
+    try { list = JSON.parse(store.get('kc_labels') || '[]'); } catch (e) {}
+    $('labels').innerHTML = '';
+    list.forEach(function (l) { var o = document.createElement('option'); o.value = l; $('labels').appendChild(o); });
+    $('label').value = list[0] || '';
+  }
+  function rememberLabel(l) {
+    var list = [];
+    try { list = JSON.parse(store.get('kc_labels') || '[]'); } catch (e) {}
+    list = list.filter(function (x) { return x !== l; });
+    if (l) list.unshift(l);
+    store.set('kc_labels', JSON.stringify(list.slice(0, 8)));
+  }
+
+  // ---------------------------------------------------------- 첨부
+  function addFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    files.forEach(function (f) {
+      var name = f.name || '붙여넣은 이미지';
+      if (/\.txt$/i.test(name) || f.type === 'text/plain') return readText(f);
+      if (attachments.length >= MAX_FILES) { setMsg('parseMsg', '첨부는 한 번에 ' + MAX_FILES + '개까지입니다.', true); return; }
+      if (f.type === 'application/pdf' || /\.pdf$/i.test(name)) return readPdf(f, name);
+      if (/^image\//.test(f.type)) return readImage(f, name);
+      setMsg('parseMsg', name + ': 이미지·PDF·.txt 파일만 넣을 수 있습니다.', true);
+    });
+  }
+
+  function readText(f) {
+    var r = new FileReader();
+    r.onload = function () {
+      var t = $('text');
+      t.value = (t.value ? t.value.replace(/\s*$/, '') + '\n\n' : '') + String(r.result || '');
+      setMsg('parseMsg', (f.name || '텍스트') + ' 내용을 넣었습니다.', false);
+    };
+    r.readAsText(f, 'utf-8');
+  }
+
+  function readPdf(f, name) {
+    if (f.size > MAX_PDF_BYTES) { setMsg('parseMsg', name + ': PDF가 너무 큽니다 (20MB까지).', true); return; }
+    var slot = { kind: 'pdf', name: name, data: '' };
+    attachments.push(slot); renderFiles();
+    var r = new FileReader();
+    r.onload = function () { slot.data = String(r.result).split(',')[1] || ''; renderFiles(); };
+    r.readAsDataURL(f);
+  }
+
+  // 이미지는 JPEG로 줄여서 보냄 (용량·속도, HEIC·BMP 등 형식 문제도 같이 해결)
+  function readImage(f, name) {
+    var slot = { kind: 'image', name: name, data: '' };
+    attachments.push(slot); renderFiles();
+    var url = URL.createObjectURL(f);
+    var img = new Image();
+    img.onload = function () {
+      var scale = Math.min(1, MAX_SIDE / Math.max(img.width, img.height));
+      var c = document.createElement('canvas');
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      var ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);   // 투명 PNG → 흰 배경
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      var dataUrl = c.toDataURL('image/jpeg', 0.85);
+      slot.data = dataUrl.split(',')[1]; slot.thumb = dataUrl;
+      URL.revokeObjectURL(url); renderFiles();
+    };
+    img.onerror = function () {
+      attachments.splice(attachments.indexOf(slot), 1); URL.revokeObjectURL(url); renderFiles();
+      setMsg('parseMsg', name + ': 이 이미지 형식은 읽을 수 없습니다. JPEG·PNG로 저장해서 넣어 주세요.', true);
+    };
+    img.src = url;
+  }
+
+  function renderFiles() {
+    var box = $('files'); box.innerHTML = '';
+    attachments.forEach(function (a, i) {
+      var d = document.createElement('div'); d.className = 'file'; d.title = a.name;
+      if (a.thumb) { var im = document.createElement('img'); im.src = a.thumb; d.appendChild(im); }
+      else d.appendChild(document.createTextNode(a.data ? (a.kind === 'pdf' ? '📄 ' : '') + a.name : '읽는 중…'));
+      var x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.title = '빼기';
+      x.onclick = function () { attachments.splice(i, 1); renderFiles(); };
+      d.appendChild(x); box.appendChild(d);
+    });
+  }
+
+  var drop = $('drop');
+  drop.onclick = function () { $('picker').click(); };
+  $('picker').onchange = function () { addFiles(this.files); this.value = ''; };
+  // 파일은 페이지 어디에 놓아도 첨부로 받음 (글을 끌어 놓는 건 브라우저 기본 동작 그대로)
+  function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0; }
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) { if (!hasFiles(e)) return; e.preventDefault(); drop.classList.add('over'); });
+  });
+  document.addEventListener('dragleave', function (e) { if (!e.relatedTarget) drop.classList.remove('over'); });
+  document.addEventListener('drop', function (e) {
+    drop.classList.remove('over');
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (!$('inputBox').hidden) addFiles(e.dataTransfer.files);
+  });
+
+  // Ctrl+V: 이미지가 들어 있으면 첨부로, 글이면 그대로 입력칸에
+  document.addEventListener('paste', function (e) {
+    if ($('inputBox').hidden) return;
+    var items = (e.clipboardData && e.clipboardData.items) || [];
+    var imgs = [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].kind === 'file') { var f = items[i].getAsFile(); if (f) imgs.push(f); }
+    }
+    if (imgs.length) { e.preventDefault(); addFiles(imgs); }
+  });
+
+  // ---------------------------------------------------------- 분석 / 반영
+  function setMsg(id, text, isErr) { $(id).className = 'msg' + (isErr ? ' err' : ''); $(id).textContent = text || ''; }
+
+  function busy(btn, on, text) {
+    btn.disabled = on;
+    if (on) { btn.dataset.label = btn.textContent; btn.textContent = text; }
+    else if (btn.dataset.label) btn.textContent = btn.dataset.label;
+  }
+
+  function handleFail(r, msgId) {
+    setMsg(msgId, r.summary, true);
+    if (r.authFailed) { store.del('kc_code'); secret = ''; setTimeout(showCode, 1500); }
+  }
+
+  $('parse').onclick = function () {
+    var text = $('text').value;
+    if (attachments.some(function (a) { return !a.data; })) { setMsg('parseMsg', '첨부를 읽는 중입니다. 잠시 후 다시 눌러 주세요.', true); return; }
+    if (!text.trim() && !attachments.length) { setMsg('parseMsg', '카톡 내용을 붙여넣거나 파일을 넣어 주세요.', true); return; }
+    var label = $('label').value.trim();
+    var hasPdf = attachments.some(function (a) { return a.kind === 'pdf'; });
+    busy($('parse'), true, '분석 중…');
+    setMsg('parseMsg', hasPdf || attachments.length > 2 ? '분석 중입니다… (PDF·여러 장이면 30~50초 걸려요)' : '분석 중입니다…', false);
+    google.script.run
+      .withSuccessHandler(function (r) {
+        busy($('parse'), false);
+        if (!r.ok) return handleFail(r, 'parseMsg');
+        rememberLabel(label);
+        if (!r.token) { setMsg('parseMsg', r.summary, false); return; }
+        setMsg('parseMsg', '', false);
+        token = r.token;
+        renderPreview(r);
+      })
+      .withFailureHandler(function (err) {
+        busy($('parse'), false);
+        setMsg('parseMsg', '오류: ' + (err && err.message ? err.message : err), true);
+      })
+      .webParse({ secret: secret, text: text, label: label,
+        images: attachments.map(function (a) { return a.data; }) });
+  };
+
+  function renderPreview(r) {
+    var box = $('items'); box.innerHTML = '';
+    r.items.forEach(function (it, i) {
+      var row = document.createElement('label'); row.className = 'item t-' + it.type;
+      var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true; cb.dataset.i = i;
+      cb.onchange = function () { row.classList.toggle('off', !cb.checked); updateApplyBtn(); };
+      var pre = document.createElement('pre'); pre.textContent = it.text;
+      row.appendChild(cb); row.appendChild(pre); box.appendChild(row);
+    });
+    $('note').textContent = r.note || ''; show('note', !!r.note);
+    setMsg('applyMsg', '', false);
+    updateApplyBtn();
+    show('inputBox', false); show('previewBox', true);
+    window.scrollTo(0, 0);
+  }
+
+  function updateApplyBtn() {
+    var all = $('items').querySelectorAll('input[type=checkbox]');
+    var n = Array.prototype.filter.call(all, function (c) { return c.checked; }).length;
+    $('apply').textContent = n === all.length ? '전부 반영 (' + n + '개)' : '체크한 ' + n + '개 반영';
+    $('apply').disabled = n === 0;
+  }
+
+  $('apply').onclick = function () {
+    var skip = [];
+    Array.prototype.forEach.call($('items').querySelectorAll('input[type=checkbox]'), function (c) {
+      if (!c.checked) skip.push(Number(c.dataset.i));
+    });
+    busy($('apply'), true, '반영 중…'); $('cancel').disabled = true;
+    google.script.run
+      .withSuccessHandler(function (r) {
+        busy($('apply'), false); $('cancel').disabled = false;
+        if (!r.ok) return handleFail(r, 'applyMsg');
+        token = '';
+        $('result').textContent = r.summary;
+        show('previewBox', false); show('resultBox', true);
+      })
+      .withFailureHandler(function (err) {
+        busy($('apply'), false); $('cancel').disabled = false;
+        setMsg('applyMsg', '오류: ' + (err && err.message ? err.message : err), true);
+      })
+      .webApply({ secret: secret, token: token, skip: skip });
+  };
+
+  // 취소: 캘린더는 그대로, 입력 내용은 남겨 둠 (고쳐서 다시 분석할 수 있게)
+  $('cancel').onclick = function () { token = ''; showInput(); setMsg('parseMsg', '취소했습니다. 캘린더는 바뀌지 않았습니다.', false); };
+
+  function clearInput() { $('text').value = ''; attachments = []; renderFiles(); setMsg('parseMsg', '', false); }
+  $('clear').onclick = clearInput;
+  $('again').onclick = function () { clearInput(); loadLabels(); showInput(); $('text').focus(); };
+
+  // ---------------------------------------------------------- 시작
+  loadLabels();
+  if (secret) { showInput(); $('text').focus(); } else showCode();
+</script>
+</body>
+</html>

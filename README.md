@@ -2,6 +2,7 @@
 
 카톡 단톡방의 일정 공지·변경·소품 수량 변경을 AI(Claude API)가 읽어 구글 캘린더에 반영합니다.
 아이폰 단축어로 글·이미지·PDF를 보내고 → 미리보기 확인 → **[반영]**을 눌러야 적용됩니다.
+PC에서는 같은 웹앱 주소의 `?page=app` 페이지에 붙여넣기(Ctrl+V)·끌어다 놓기로 똑같이 쓸 수 있습니다.
 
 ![카톡 → 단축어 → Apps Script → Claude API → 미리보기 → 구글 캘린더 흐름도](blog/흐름도.png)
 
@@ -19,6 +20,7 @@
 | `Code.gs` | 웹앱 엔드포인트(parse / apply, 브라우저로 열면 등록 페이지), 첨부 처리, 미리보기 문구, `setup` · `listCalendars` · `testParse` · `resetLastProcessed` |
 | `Users.gs` | 여러 사용자: 등록(`registerUser`), 개인 코드 확인, 하루 사용 횟수, 관리자 함수(`listUsers` · `disableUser` · `enableUser` · `deleteUser` · `changeUserCalendar`) |
 | `Register.html` | 등록 페이지 (캘린더 공유 안내 → 개인 코드 발급) |
+| `App.html` | PC용 사용 페이지 (`?page=app`): 붙여넣기·끌어다 놓기 → 미리보기 항목 체크 → 반영 (`webParse` · `webApply`) |
 | `Claude.gs` | Claude API 호출과 프롬프트 (첨부가 여러 개면 첨부별 병렬 호출) |
 | `Calendar.gs` | 일정 생성·수정·취소 표시, 설명란 `[소품]` 섹션 관리 |
 | `State.gs` | 대화 내보내기 파싱, 중복 처리 방지 |
